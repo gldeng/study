@@ -1,0 +1,5 @@
+0.2000
+0.2000
+0.3133
+ERROR price 40 outside no-arbitrage bounds [52.4385287749643, 100]
+ERROR bad number abc: invalid float literal

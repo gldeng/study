@@ -1,0 +1,151 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>0001 · Implied volatility in idiomatic Rust</title>
+<link rel="stylesheet" href="../assets/style.css">
+<script src="../assets/quiz.js" defer></script>
+</head>
+<body>
+<main>
+<div class="crumbs">BAM interview prep · Lesson 0001 · ~45 min</div>
+<h1>Implied volatility in idiomatic Rust</h1>
+<p class="subtitle">One real problem, solved the way a lead engineer wants to see it in a live round.</p>
+
+<div class="callout win">
+  <span class="label">Your win today</span>
+  You'll write a std-only Rust implied-vol solver from a blank file, with a typed error enum and HackerRank-style stdin/stdout, checked by 11 tests. Your contact on the team named
+  “how to calculate implied parameters for options” as the expected option knowledge, and said the round checks “good design, good code quality.” This exercise covers both.
+</div>
+
+<h2>1 · The finance you need</h2>
+<p>For a European option, Black–Scholes gives the price from five inputs plus volatility σ
+(<a href="https://en.wikipedia.org/wiki/Black%E2%80%93Scholes_model#Black%E2%80%93Scholes_formula">Wikipedia: Black–Scholes formula</a>):</p>
+<p class="formula">
+  d₁ = [ ln(S/K) + (r + σ²/2)·T ] / (σ√T) &nbsp;&nbsp;&nbsp; d₂ = d₁ − σ√T<br>
+  C = S·N(d₁) − K·e<sup>−rT</sup>·N(d₂) &nbsp;&nbsp;&nbsp; P = K·e<sup>−rT</sup>·N(−d₂) − S·N(−d₁)<br>
+  vega = ∂C/∂σ = S·φ(d₁)·√T
+</p>
+<p><b>Implied volatility</b> runs the formula backwards. Given a market price, it finds the σ that reproduces it
+(<a href="https://en.wikipedia.org/wiki/Implied_volatility">Wikipedia: Implied volatility</a>). There is no closed form for it, so you solve <span class="math">price(σ) − market = 0</span> numerically.
+Two facts make this well behaved:</p>
+<ul>
+  <li><b>Vega &gt; 0</b>, so price is strictly increasing in σ. That gives at most one root, and a bracket <span class="math">[lo, hi]</span> can only shrink.</li>
+  <li><b>No-arbitrage bounds.</b> A call is worth between <span class="math">max(S − Ke<sup>−rT</sup>, 0)</span> and <span class="math">S</span>. A put is worth between <span class="math">max(Ke<sup>−rT</sup> − S, 0)</span> and <span class="math">Ke<sup>−rT</sup></span>. A price outside these bounds has no IV, and your code should reject it before it starts iterating.</li>
+</ul>
+
+<h3>The algorithm: Newton, with bisection as a safety net</h3>
+<p>Newton’s update is <span class="math">σ ← σ − (price(σ) − market) / vega(σ)</span>. It converges quadratically near the root. It overshoots when vega is tiny, which happens for deep ITM or OTM options and very short expiries.
+The standard fix is a hybrid. Keep a bracket, take the Newton step if it lands inside the bracket, and otherwise bisect
+(<a href="https://www.interactivebrokers.com/campus/?p=229862">IBKR Campus</a>; for state of the art see <a href="https://arxiv.org/abs/2302.08758">Choi, Huh &amp; Su 2023</a>).</p>
+<pre><code>lo, hi, σ = 1e-6, 5.0, 0.2
+repeat ≤ 100:
+    diff = price(σ) − market
+    if |diff| &lt; 1e-8: return σ
+    if diff &gt; 0: hi = σ  else: lo = σ        # monotone ⇒ bracket shrinks
+    n = σ − diff / vega(σ)
+    σ = n if vega &gt; tiny and lo &lt; n &lt; hi else (lo + hi) / 2</code></pre>
+
+<span class="sidenote">std has no stable <code>erf</code>, and HackerRank usually gives you no crates. This 5-coefficient approximation is accurate to 1.5×10⁻⁷, which is plenty here.</span>
+<h3>N(x) without a crate</h3>
+<p>Use <span class="math">N(x) = ½(1 + erf(x/√2))</span> with Abramowitz &amp; Stegun 7.1.26 for x ≥ 0, and use <span class="math">erf(−x) = −erf(x)</span> for negative x
+(<a href="https://en.wikipedia.org/wiki/Error_function#Approximation_with_elementary_functions">Wikipedia: Error function, approximations</a>):</p>
+<pre><code>t = 1 / (1 + 0.3275911·x)
+erf(x) ≈ 1 − t(0.254829592 + t(−0.284496736 + t(1.421413741
+             + t(−1.453152027 + t·1.061405429))))·e^(−x²)</code></pre>
+
+<h2>2 · The Rust you need to show</h2>
+<p>A lead engineer watching you live-code is looking for judgement more than cleverness. Four habits do most of the signalling:</p>
+<table>
+  <tr><th>Habit</th><th>In this exercise</th></tr>
+  <tr><td>Model the domain with types</td><td><code>enum OptionKind { Call, Put }</code> instead of a <code>bool is_call</code>. The <code>match</code> is then checked for exhaustiveness.</td></tr>
+  <tr><td>Fail with <code>Result</code>, not panics or NaN</td><td><code>Result&lt;f64, IvError&gt;</code>. Callers can’t forget to handle failure (<a href="https://doc.rust-lang.org/book/ch09-02-recoverable-errors-with-result.html">Rust Book §9.2</a>).</td></tr>
+  <tr><td>Errors are values with meaning</td><td>A variant per failure, carrying context, implementing <code>Display</code> + <code>std::error::Error</code> (<a href="https://rust-lang.github.io/api-guidelines/interoperability.html#error-types-are-meaningful-and-well-behaved-c-good-err">API Guidelines C-GOOD-ERR</a>).</td></tr>
+  <tr><td>Validate at the boundary</td><td>Check inputs and bounds once, up front. The loop body then stays simple.</td></tr>
+</table>
+<p>For I/O, lock stdin once and read with <a href="https://doc.rust-lang.org/std/io/trait.BufRead.html#method.lines"><code>BufRead::lines</code></a>. Write through a <a href="https://doc.rust-lang.org/std/io/struct.BufWriter.html"><code>BufWriter</code></a> so you don’t pay a syscall per line. To turn an iterator of <code>Result</code>s into one <code>Result</code>, use <code>.collect::&lt;Result&lt;Vec&lt;_&gt;, _&gt;&gt;()?</code>.</p>
+
+<h2>3 · Practice: your feedback loop</h2>
+<p>Treat this as a rehearsal. Set a 45-minute timer, close this page’s formulas if you can, and talk out loud as you code, the way you will tomorrow.</p>
+<pre><code>cd /opt/repo/study/BAM/practice/iv01
+code src/lib.rs src/main.rs</code></pre>
+<ol class="steps">
+  <li><b>Pricing.</b> Fill in <code>norm_pdf</code>, <code>norm_cdf</code>, <code>price</code> and <code>vega</code>. Run <code>cargo test s1</code>. The tests check textbook values, put–call parity and vega against a finite difference.</li>
+  <li><b>Implied vol.</b> Fill in <code>implied_vol</code> and <code>Display for IvError</code>. Run <code>cargo test s2</code>. One test round-trips 120 cases across strikes, expiries and vols from 5% to 200%.</li>
+  <li><b>Parsing.</b> Fill in <code>parse_line</code>. Run <code>cargo test s3</code>.</li>
+  <li><b>I/O.</b> Write <code>main</code>: read N, then N lines, and print the IV to 4 decimals or <code>ERROR &lt;msg&gt;</code>. Run <code>./check.sh</code>.</li>
+</ol>
+<details><summary>Stuck for more than 5 minutes on one step?</summary>
+<p>First ask your teacher (the agent) for a hint. The full reference is in <code>practice/iv01/solution/</code>, but reading it turns the exercise into recognition, which builds much less memory than retrieval does.</p></details>
+
+<h2>4 · Check yourself</h2>
+<p class="quiz-score">Answer from memory first, then check.</p>
+
+<div class="quiz" data-answer="1">
+  <p class="q">When does plain Newton–Raphson misbehave for implied vol?</p>
+  <button>When the option is a put, not call</button>
+  <button>When vega is tiny, so steps overshoot wildly</button>
+  <button>When the rate r is negative or zero</button>
+  <button>When the price sits exactly at the money</button>
+  <p class="why">Newton divides by vega. Deep ITM/OTM or short-dated options have vega near 0, so one step can jump far outside a sane σ. Hence the bracket and bisection fallback.</p>
+</div>
+
+<div class="quiz" data-answer="0">
+  <p class="q">Why return <code>Result&lt;f64, IvError&gt;</code> instead of <code>f64::NAN</code> on failure?</p>
+  <button>Callers must handle failure; the type system enforces it</button>
+  <button>Result is faster because NaN checks cost extra cycles</button>
+  <button>NaN cannot be stored inside a struct field safely</button>
+  <button>Result lets the compiler vectorise the Newton loop body</button>
+  <p class="why">A NaN flows silently through later arithmetic, which is dangerous in a pricing pipeline. A <code>Result</code> forces the caller to decide what to do, and the error variant says why it failed.</p>
+</div>
+
+<div class="quiz" data-answer="3">
+  <p class="q">A call is quoted at 120 with spot 100. What should <code>implied_vol</code> return?</p>
+  <button>Ok, a very large volatility like 5.0</button>
+  <button>Ok, the bisection fallback finds some answer</button>
+  <button>A panic, because the input was invalid</button>
+  <button>Err: price exceeds spot, so arbitrage exists</button>
+  <p class="why">A call can never be worth more than the stock: you’d sell the call and buy the stock. No σ reproduces the price, so return <code>PriceOutOfBounds</code>. A panic would take down a whole pipeline over one bad quote.</p>
+</div>
+
+<div class="quiz" data-answer="2">
+  <p class="q">Why wrap stdout in a <code>BufWriter</code> when printing many lines?</p>
+  <button>It is required or println! will not compile</button>
+  <button>It sorts the output lines into input order</button>
+  <button>Avoids a flush and syscall for every line</button>
+  <button>It converts floats to four decimals for you</button>
+  <p class="why">Rust’s stdout is line-buffered, so each <code>println!</code> line triggers a write. Batching through <code>BufWriter</code> matters on large HackerRank inputs and in any hot data path.</p>
+</div>
+
+<div class="quiz" data-answer="1">
+  <p class="q">Why is vega identical for a call and a put with the same inputs?</p>
+  <button>Puts are priced as negative calls in Black–Scholes</button>
+  <button>Put–call parity: their difference is independent of σ</button>
+  <button>Vega ignores the strike, so option type cancels</button>
+  <button>Both use N(d1), and the sign squares away</button>
+  <p class="why">C − P = S − Ke<sup>−rT</sup> contains no σ, so ∂C/∂σ = ∂P/∂σ. Being able to justify things like this out loud is what “basic concept” means for this role.</p>
+</div>
+
+<h2>5 · Say it out loud</h2>
+<p>In a live round, narrating trade-offs counts as much as the code does. Practise saying these three sentences:</p>
+<ol>
+  <li>“I’m checking no-arbitrage bounds first, so the solver only runs when a root exists.”</li>
+  <li>“Newton is fast but unsafe when vega is small, so I keep a bracket and bisect when a step leaves it.”</li>
+  <li>“In production I’d vectorise this over a whole chain and seed each strike from its neighbour’s IV. Moving this pipeline off Python is presumably part of why the team uses Rust.”</li>
+</ol>
+
+<hr>
+<div class="callout">
+  <span class="label">Primary source</span>
+  <a href="https://doc.rust-lang.org/book/ch09-00-error-handling.html">The Rust Programming Language, Ch. 9: Error Handling</a>. It’s about 20 minutes, and it’s the canonical statement of the <code>Result</code>/<code>?</code>/panic judgement interviewers probe.
+  For the finance, the <a href="https://en.wikipedia.org/wiki/Black%E2%80%93Scholes_model">Black–Scholes article</a> is enough at the “basic concept” level.
+</div>
+<div class="callout ask">
+  <span class="label">Ask your teacher</span>
+  Anything unclear, such as why <code>&amp;'static str</code> is in the error enum, how you’d make this generic over a pricing model with a trait, or what an interviewer might ask next? Ask the agent in your editor. It’s your teacher for this course.
+</div>
+<p>Reference: <a href="../reference/rust-live-coding.html">Rust live-coding cheat sheet</a> · Next: Lesson 0002 (coming: Rust language features the round may probe, interleaved with a market-data pipeline exercise)</p>
+</main>
+</body>
+</html>

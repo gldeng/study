@@ -1,0 +1,122 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Rust live-coding cheat sheet</title>
+<link rel="stylesheet" href="../assets/style.css">
+</head>
+<body class="ref">
+<main>
+<div class="crumbs">Reference · built from <a href="../lessons/0001-implied-vol-in-rust.html">Lesson 0001</a></div>
+<h1>Rust live-coding cheat sheet</h1>
+<p class="subtitle">std only, HackerRank-ready. Prints on two pages.</p>
+
+<div class="ref-grid">
+<section>
+<h2>stdin → stdout skeleton</h2>
+<pre><code>use std::io::{self, BufRead, BufWriter, Write};
+
+fn main() {
+    let stdin = io::stdin();
+    let mut lines = stdin.lock().lines()
+        .map(|l| l.unwrap());
+    let n: usize = lines.next().unwrap()
+        .trim().parse().unwrap();
+
+    let mut out = BufWriter::new(io::stdout().lock());
+    for line in lines.take(n) {
+        let nums: Vec&lt;i64&gt; = line
+            .split_whitespace()
+            .map(|s| s.parse().unwrap())
+            .collect();
+        writeln!(out, "{}", nums.iter().sum::&lt;i64&gt;()).unwrap();
+    }
+}   // BufWriter flushes on drop</code></pre>
+<p>Read everything at once: <code>io::read_to_string(io::stdin())?</code>, then <code>.split_ascii_whitespace()</code>.</p>
+</section>
+
+<section>
+<h2>Error enum template</h2>
+<pre><code>#[derive(Debug, Clone, PartialEq)]
+pub enum MyError {
+    InvalidInput(&amp;'static str),
+    OutOfRange { value: f64, lo: f64, hi: f64 },
+}
+impl std::fmt::Display for MyError {
+    fn fmt(&amp;self, f: &amp;mut std::fmt::Formatter&lt;'_&gt;)
+        -&gt; std::fmt::Result {
+        match self {
+            Self::InvalidInput(w) =&gt; write!(f, "invalid: {w}"),
+            Self::OutOfRange { value, lo, hi } =&gt;
+                write!(f, "{value} not in [{lo}, {hi}]"),
+        }
+    }
+}
+impl std::error::Error for MyError {}</code></pre>
+<p>Collect results: <code>iter.map(parse).collect::&lt;Result&lt;Vec&lt;_&gt;, _&gt;&gt;()?</code><br>
+Convert error: <code>.map_err(|e| e.to_string())?</code></p>
+</section>
+
+<section>
+<h2>Black–Scholes</h2>
+<p class="formula" style="font-size:.95rem">
+d₁ = [ln(S/K) + (r + σ²/2)T] / (σ√T), &nbsp; d₂ = d₁ − σ√T<br>
+C = S·N(d₁) − Ke<sup>−rT</sup>N(d₂)<br>
+P = Ke<sup>−rT</sup>N(−d₂) − S·N(−d₁)<br>
+C − P = S − Ke<sup>−rT</sup> &nbsp;(parity)<br>
+vega = S·φ(d₁)·√T &nbsp;(same for C and P)
+</p>
+<table>
+<tr><th></th><th>lower bound</th><th>upper bound</th></tr>
+<tr><td>Call</td><td>max(S − Ke<sup>−rT</sup>, 0)</td><td>S</td></tr>
+<tr><td>Put</td><td>max(Ke<sup>−rT</sup> − S, 0)</td><td>Ke<sup>−rT</sup></td></tr>
+</table>
+<p>Sanity value: S=K=100, T=1, r=5%, σ=20% → C ≈ 10.4506, P ≈ 5.5735.</p>
+</section>
+
+<section>
+<h2>Implied vol: hybrid solver</h2>
+<pre><code>validate inputs; check bounds → Err if outside
+lo, hi, σ = 1e-6, 5.0, 0.2
+for _ in 0..100:
+    diff = price(σ) − mkt
+    if |diff| &lt; 1e-8 → Ok(σ)
+    if diff &gt; 0 { hi = σ } else { lo = σ }
+    n = σ − diff / vega(σ)
+    σ = if vega &gt; 1e-12 &amp;&amp; lo &lt; n &lt; hi { n }
+        else { (lo + hi) / 2 }
+Err(NoConvergence)</code></pre>
+<h3>N(x) without crates (A&amp;S 7.1.26, |ε| &lt; 1.5e-7)</h3>
+<pre><code>N(x) = 0.5 * (1 + erf(x / SQRT_2))
+erf(x≥0): t = 1/(1 + 0.3275911x)
+  1 − t(0.254829592 + t(−0.284496736 + t(1.421413741
+      + t(−1.453152027 + t·1.061405429)))) · e^(−x²)
+erf(−x) = −erf(x)
+φ(x) = e^(−x²/2) / √(2π)</code></pre>
+</section>
+
+<section>
+<h2>Code-quality signals</h2>
+<ul>
+<li><code>enum</code> over <code>bool</code> flags; exhaustive <code>match</code>.</li>
+<li><code>Result</code> in library code; <code>unwrap</code> only in <code>main</code>/tests, and say so out loud.</li>
+<li>Validate at the boundary; keep loops simple.</li>
+<li>Name magic numbers: <code>const TOL: f64 = 1e-8;</code></li>
+<li><code>#[derive(Debug, Clone, Copy)]</code> on small value types.</li>
+<li>Write one quick <code>#[test]</code> if time allows; mention property tests (round-trip).</li>
+</ul>
+</section>
+
+<section>
+<h2>Sources</h2>
+<ul style="font-size:.85rem">
+<li><a href="https://en.wikipedia.org/wiki/Black%E2%80%93Scholes_model">Black–Scholes model</a> · <a href="https://en.wikipedia.org/wiki/Implied_volatility">Implied volatility</a> · <a href="https://en.wikipedia.org/wiki/Error_function">Error function</a></li>
+<li><a href="https://doc.rust-lang.org/book/ch09-00-error-handling.html">Rust Book ch. 9</a> · <a href="https://rust-lang.github.io/api-guidelines/checklist.html">Rust API Guidelines checklist</a></li>
+<li><a href="https://doc.rust-lang.org/std/io/struct.BufWriter.html">std::io::BufWriter</a> · <a href="https://doc.rust-lang.org/std/io/trait.BufRead.html">std::io::BufRead</a></li>
+</ul>
+</section>
+</div>
+</main>
+</body>
+</html>
